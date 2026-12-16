@@ -773,6 +773,7 @@ input[type="datetime-local"].m-input{color-scheme:dark;}
   #topbar-proyecto-nombre{max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 }
 </style>
+<script src="https://accounts.google.com/gsi/client" async defer onload="window.initGoogle&&initGoogle()"></script>
 </head>
 <body>
 
@@ -792,23 +793,14 @@ input[type="datetime-local"].m-input{color-scheme:dark;}
     <div class="auth-title">Sala de Edición</div>
     <div class="auth-sub">Ingresá con tu cuenta para acceder al sistema de pedidos de Posproducción</div>
 
-    <!-- Login con Google -->
-    <button class="btn-google" onclick="loginGoogle()">
-      <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-        <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-        <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-        <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-        <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-      </svg>
-      Ingresar con Google
-    </button>
+    <!-- Login con Google (verificado en el servidor) -->
+    <div id="g-btn-wrap" style="display:flex;justify-content:center;margin-bottom:1rem;min-height:44px;"><div id="g-btn"></div></div>
+    <div class="auth-msg" id="auth-msg" style="display:none;"></div>
 
-    <div class="auth-divider">o ingresá con tu email</div>
-
-    <div class="auth-form">
+    <div class="auth-form" id="auth-form" style="display:none;">
       <div class="field">
-        <label>Email corporativo</label>
-        <input type="email" id="auth-email" placeholder="tunombre@canal10.com.ar" />
+        <label>Tu cuenta de Google</label>
+        <input type="email" id="auth-email" readonly style="opacity:.75;cursor:not-allowed;" />
       </div>
       <div class="field" id="reg-fields" style="display:none;">
         <label>Tu nombre completo</label>
@@ -837,7 +829,6 @@ input[type="datetime-local"].m-input{color-scheme:dark;}
         <div style="font-size:10px;color:var(--txt3);margin-top:5px;">El admin puede ajustar esto después desde su panel.</div>
       </div>
       <button class="btn-auth" id="btn-auth" onclick="doAuth()">Continuar →</button>
-      <div class="auth-msg" id="auth-msg" style="display:none;"></div>
     </div>
   </div>
 </div>
@@ -1268,7 +1259,8 @@ input[type="datetime-local"].m-input{color-scheme:dark;}
 // ════════════════════════════════════════════════
 var API = "https://script.google.com/macros/s/AKfycbzYXB-FK9WeiYQj2jPnHsXElJvmYQoEvdgctvsqaK3cyg_mSOQvAf1vY9u_3cgUCVOG_A/exec";
 var DRIVE_FOLDER_ID = "1JslwxmipJQ9t88PZeIkozaoXit6wVp3p";
-var SUPERADMIN_EMAIL = 'juliodavidchalup@gmail.com';  // ← tu email real acá
+// Client ID de Google (Google Cloud Console > Credenciales > ID de cliente de OAuth > Aplicación web)
+var GOOGLE_CLIENT_ID = "PEGAR_ACA_TU_CLIENT_ID.apps.googleusercontent.com";
 
 // ─── Estado global ────────────────────────────
 var usuario = null;
@@ -1304,7 +1296,9 @@ var kbDragTicket        = null;
 
 // ─── Utils ────────────────────────────────────
 function bar(on){ var b=document.getElementById('loading-bar'); b.className='loading-bar'+(on?' loading':' done'); if(!on)setTimeout(function(){b.className='loading-bar';b.style.width='0';},400); }
-function esc(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function esc(s){ return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+// Solo deja pasar links http(s). Cualquier otra cosa (javascript:, data:, etc.) se anula.
+function safeUrl(u){ u=(u||'').toString().trim(); return /^https?:\/\//i.test(u)?u:'#'; }
 function getExt(name){ return ((typeof name==='string'?name:(name&&name.name)||'').split('.').pop()||'').toLowerCase(); }
 function fileIco(name){
   var e=getExt(name);
@@ -1363,59 +1357,134 @@ function toast(msg,cls){
 }
 
 // ─── API ─────────────────────────────────────
-async function get(params){ var r=await fetch(API+'?action='+params); return r.json(); }
-async function post(data){ var r=await fetch(API,{method:'POST',body:JSON.stringify(data)}); return r.json(); }
+// ════════════════════════════════════════════
+//  SESIÓN CON GOOGLE (el servidor verifica el token; el email ya no se confía del navegador)
+// ════════════════════════════════════════════
+var idToken = null;        // token de Google vigente (dura ~1 hora, se renueva solo)
+var googleEmail = '';      // email verificado por Google (solo para mostrar / registrarse)
+var googleNombre = '';
+var tokenWaiters = [];
+
+function jwtPayload(t){
+  try{
+    var p=t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');
+    return JSON.parse(decodeURIComponent(escape(atob(p))));
+  }catch(e){ return null; }
+}
+function tokenExpiraEn(){ var p=idToken&&jwtPayload(idToken); return p?(p.exp*1000-Date.now()):-1; }
+function guardarToken(t){
+  idToken=t;
+  var p=jwtPayload(t)||{};
+  googleEmail=(p.email||'').toLowerCase(); googleNombre=p.name||'';
+  try{ localStorage.setItem('c10_token',t); }catch(e){}
+}
+
+function initGoogle(){
+  if(!window.google||!google.accounts||!google.accounts.id||initGoogle.hecho) return;
+  initGoogle.hecho=true;
+  google.accounts.id.initialize({client_id:GOOGLE_CLIENT_ID,callback:onGoogleCredential,auto_select:true,cancel_on_tap_outside:false});
+  var w=document.getElementById('g-btn');
+  if(w) google.accounts.id.renderButton(w,{theme:'filled_blue',size:'large',text:'signin_with',shape:'pill',width:280,locale:'es'});
+}
+
+function onGoogleCredential(resp){
+  var anterior=googleEmail;
+  guardarToken(resp.credential);
+  tokenWaiters.splice(0).forEach(function(f){ f(); });
+  if(usuario){
+    // renovación silenciosa del token; si cambió de cuenta, empezamos de cero
+    if(googleEmail!==(usuario.email||'').toLowerCase()){ logout(); iniciarConGoogle(); }
+  } else {
+    iniciarConGoogle();
+  }
+}
+
+// Antes de cada pedido al servidor: si el token está por vencer, pedimos uno nuevo (silencioso si ya hay sesión de Google)
+function asegurarToken(){
+  return new Promise(function(res){
+    if(idToken && tokenExpiraEn()>120000) return res(true);
+    if(!window.google||!google.accounts||!google.accounts.id) return res(tokenExpiraEn()>0);
+    var listo=false;
+    tokenWaiters.push(function(){ if(!listo){ listo=true; res(true); } });
+    try{ google.accounts.id.prompt(); }catch(e){}
+    setTimeout(function(){ if(!listo){ listo=true; res(tokenExpiraEn()>0); } },5000);
+  });
+}
+
+function sesionVencida(){
+  logout();
+  showAuthMsg('Tu sesión venció. Volvé a ingresar con Google.','err');
+}
+function revisarSesion(j){
+  if(j && (j.error==='sesion_expirada'||j.error==='sesion_requerida'||j.error==='sesion_invalida')) sesionVencida();
+  return j;
+}
+
+async function get(params){
+  await asegurarToken();
+  var r=await fetch(API+'?action='+params+'&token='+encodeURIComponent(idToken||''));
+  return revisarSesion(await r.json());
+}
+async function post(data){
+  await asegurarToken();
+  data.token=idToken||'';
+  var r=await fetch(API,{method:'POST',body:JSON.stringify(data)});
+  return revisarSesion(await r.json());
+}
 
 // ════════════════════════════════════════════
 //  AUTH
 // ════════════════════════════════════════════
-async function loginGoogle(){
-  var email=prompt("Ingresá tu email Google (@gmail.com o @canal10.com.ar):");
-  if(!email||!email.includes('@')) return;
-  document.getElementById('auth-email').value=email;
-  doAuth();
+var authMode='check';
+
+// Se ejecuta apenas Google confirma quién sos
+async function iniciarConGoogle(){
+  authMode='check';
+  document.getElementById('auth-email').value=googleEmail;
+  showAuthMsg('Verificando tu cuenta...','ok'); bar(true);
+  try{
+    var res=await get('check_user');
+    bar(false);
+    if(res.ok){ document.getElementById('auth-msg').style.display='none'; enterApp({email:googleEmail,nombre:res.nombre,area:res.area,rol:res.rol,proyectos:res.proyectos}); }
+    else if(res.error==='not_registered'){ mostrarRegistro(); }
+    else if(res.error&&res.error.indexOf('sesion_')!==0){ showAuthMsg(res.error,'err'); }
+  }catch(e){ bar(false); showAuthMsg('Error de conexión.','err'); }
 }
 
-var authMode='check';
+function mostrarRegistro(){
+  authMode='register';
+  document.getElementById('g-btn-wrap').style.display='none';
+  document.getElementById('auth-form').style.display='';
+  document.getElementById('reg-fields').style.display='';
+  document.getElementById('reg-area-field').style.display='';
+  var rf=document.getElementById('reg-rol-field'); if(rf) rf.style.display='';
+  var rp=document.getElementById('reg-proyectos-field'); if(rp) rp.style.display='';
+  var n=document.getElementById('auth-nombre'); if(n&&!n.value) n.value=googleNombre;
+  var b=document.getElementById('btn-auth'); b.textContent='Registrarme'; b.disabled=false;
+  cargarProyectosParaRegistro();
+  showAuthMsg('Tu cuenta todavía no está registrada. Completá los datos para crearla.','ok');
+}
+
+// Solo se usa para completar el registro (el login ya lo resolvió Google)
 async function doAuth(){
-  var email=document.getElementById('auth-email').value.trim().toLowerCase();
+  if(authMode!=='register') return;
   var btn=document.getElementById('btn-auth');
-  if(!email||!email.includes('@')){ showAuthMsg('Ingresá un email válido.','err'); return; }
-
-  if(authMode==='register'){
-    var nombre=document.getElementById('auth-nombre').value.trim();
-    var area=document.getElementById('auth-area').value;
-    var rrf=document.getElementById('auth-rol');
-    var rolSel=rrf?rrf.value:'solicitante';
-    var proySel=Array.prototype.map.call(document.querySelectorAll('#reg-proyectos-list input:checked'),function(i){return i.value;});
-    if(!nombre){ showAuthMsg('Ingresá tu nombre.','err'); return; }
-    if(!area){ showAuthMsg('Elegí tu área.','err'); return; }
-    btn.disabled=true; btn.textContent='Registrando...'; bar(true);
-    try{
-      var r=await post({accion:'registrar_usuario',email:email,nombre:nombre,area:area,rol:rolSel,proyectos:proySel});
-      bar(false);
-      if(r.ok){ enterApp({email:email,nombre:r.nombre||nombre,area:r.area||area,rol:r.rol||'solicitante',proyectos:r.proyectos}); }
-      else{ showAuthMsg(r.error||'Error.','err'); btn.disabled=false; btn.textContent='Registrarme'; }
-    }catch(e){ bar(false); showAuthMsg('Error de conexión.','err'); btn.disabled=false; btn.textContent='Registrarme'; }
-    return;
-  }
-
-  btn.disabled=true; btn.textContent='Verificando...'; bar(true);
+  var nombre=document.getElementById('auth-nombre').value.trim();
+  var area=document.getElementById('auth-area').value;
+  var rrf=document.getElementById('auth-rol');
+  var rolSel=rrf?rrf.value:'solicitante';
+  var proySel=Array.prototype.map.call(document.querySelectorAll('#reg-proyectos-list input:checked'),function(i){return i.value;});
+  if(!nombre){ showAuthMsg('Ingresá tu nombre.','err'); return; }
+  if(!area){ showAuthMsg('Elegí tu área.','err'); return; }
+  btn.disabled=true; btn.textContent='Registrando...'; bar(true);
   try{
-    var res=await get('check_user&email='+encodeURIComponent(email));
+    var r=await post({accion:'registrar_usuario',nombre:nombre,area:area,rol:rolSel,proyectos:proySel});
     bar(false);
-    if(res.ok){ enterApp({email:email,nombre:res.nombre,area:res.area,rol:res.rol,proyectos:res.proyectos}); }
-    else if(res.error==='not_registered'){
-      authMode='register';
-      document.getElementById('reg-fields').style.display='';
-      document.getElementById('reg-area-field').style.display='';
-      var rf=document.getElementById('reg-rol-field'); if(rf) rf.style.display='';
-      var rp=document.getElementById('reg-proyectos-field'); if(rp) rp.style.display='';
-      cargarProyectosParaRegistro();
-      btn.textContent='Registrarme'; btn.disabled=false;
-      showAuthMsg('Tu email no está registrado. Completá los datos para crear tu cuenta.','ok');
-    } else { showAuthMsg(res.error||'Error.','err'); btn.disabled=false; btn.textContent='Continuar →'; }
-  }catch(e){ bar(false); showAuthMsg('Error de conexión.','err'); btn.disabled=false; btn.textContent='Continuar →'; }
+    if(r.ok){
+      enterApp({email:googleEmail,nombre:r.nombre||nombre,area:r.area||area,rol:r.rol||'solicitante',proyectos:r.proyectos});
+      if(r.rolSolicitado==='editor') setTimeout(function(){ toast('Pediste ser editor/a: el admin tiene que aprobarlo.','success'); },900);
+    } else { showAuthMsg(r.error||'Error.','err'); btn.disabled=false; btn.textContent='Registrarme'; }
+  }catch(e){ bar(false); showAuthMsg('Error de conexión.','err'); btn.disabled=false; btn.textContent='Registrarme'; }
 }
 
 async function cargarProyectosParaRegistro(){
@@ -1440,7 +1509,6 @@ function showAuthMsg(txt,cls){ var m=document.getElementById('auth-msg'); m.text
 
 async function enterApp(u){
   usuario=u;
-  try{ localStorage.setItem('c10_user',JSON.stringify(u)); }catch(e){}
   document.getElementById('auth-screen').style.display='none';
   document.getElementById('proj-screen').style.display='none';
   document.getElementById('topbar-uname').textContent=u.nombre.split(' ')[0];
@@ -1561,7 +1629,9 @@ function proyectoParam(){ return proyectoActivo ? '&proyecto='+encodeURIComponen
 
 function logout(){
   clearInterval(refreshInterval);
-  try{ localStorage.removeItem('c10_user'); localStorage.removeItem('c10_proyecto'); }catch(e){}
+  try{ localStorage.removeItem('c10_user'); localStorage.removeItem('c10_token'); localStorage.removeItem('c10_proyecto'); }catch(e){}
+  idToken=null; googleEmail=''; googleNombre='';
+  try{ if(window.google&&google.accounts&&google.accounts.id) google.accounts.id.disableAutoSelect(); }catch(e){}
   usuario=null; pedidos=[]; proyectoActivo=null; proyectosDisponibles=[]; proyectosTodos=[]; esAdminProyectos=false;
   document.getElementById('auth-screen').style.display='flex';
   document.getElementById('proj-screen').style.display='none';
@@ -1572,13 +1642,19 @@ function logout(){
   var rf=document.getElementById('reg-rol-field'); if(rf) rf.style.display='none';
   var rp=document.getElementById('reg-proyectos-field'); if(rp) rp.style.display='none';
   document.getElementById('auth-email').value='';
+  document.getElementById('auth-form').style.display='none';
+  document.getElementById('g-btn-wrap').style.display='flex';
   document.getElementById('btn-auth').disabled=false;
   document.getElementById('btn-auth').textContent='Continuar →';
   document.getElementById('auth-msg').style.display='none';
 }
 
 window.addEventListener('load',function(){
-  try{ var saved=JSON.parse(localStorage.getItem('c10_user')); if(saved&&saved.email) enterApp(saved); }catch(e){}
+  initGoogle();
+  try{
+    var t=localStorage.getItem('c10_token');
+    if(t){ idToken=t; if(tokenExpiraEn()>60000){ guardarToken(t); iniciarConGoogle(); } else { idToken=null; localStorage.removeItem('c10_token'); } }
+  }catch(e){}
 });
 
 // ════════════════════════════════════════════
@@ -1760,7 +1836,9 @@ function kbCardHtml(p){
       '<span class="kb-card-ticket">'+p.ticket+'</span>'+nuevo+
     '</div>'+
     '<div class="kb-card-desc">'+esc(p.desc)+'</div>'+
-    '<div class="kb-card-meta"><span style="color:'+aColor+';font-weight:700;">'+esc(proyectoInfo(p.proyecto).nombre)+'</span><span>'+esc(p.tipo)+'</span>'+arch+'</div>'+
+    '<div class="kb-card-meta"><span style="color:'+aColor+';font-weight:700;">'+esc(proyectoInfo(p.proyecto).nombre)+'</span><span>'+esc(p.tipo)+'</span>'+
+      ((p.deadline&&p.estado!=='REALIZADO')?'<span style="color:'+(p.vencido?'#E74C3C':'var(--txt3)')+';font-weight:'+(p.vencido?'700':'400')+';">'+(p.vencido?'⚠ vencido ':'⏰ ')+esc(p.deadline)+'</span>':'')+
+      arch+'</div>'+
     '<div class="kb-card-foot">'+
       '<span class="kb-card-time" title="'+esc(p.fecha)+'">'+fmtFechaCompleta(p.fecha)+'</span>'+
       editorTag+
@@ -1860,8 +1938,8 @@ async function showDetail(p){
           '<div class="arch-ico">'+fileIco(a.nombre)+'</div>'+
           '<div class="arch-name">'+esc(a.nombre)+'</div>'+
           '<div class="arch-tipo">'+fmtSize(a.size||0)+'</div>'+
-          (a.url?'<a class="arch-link" href="'+a.url+'" target="_blank">Ver en Drive</a>':'')+
-          (a.dlUrl?'<a class="arch-link" href="'+a.dlUrl+'" target="_blank" style="margin-left:6px;">⬇ Descargar</a>':'')+
+          (a.url?'<a class="arch-link" href="'+esc(safeUrl(a.url))+'" target="_blank">Ver en Drive</a>':'')+
+          (a.dlUrl?'<a class="arch-link" href="'+esc(safeUrl(a.dlUrl))+'" target="_blank" style="margin-left:6px;">⬇ Descargar</a>':'')+
         '</div>';
       }).join('');
     } else { archHtml='<div class="arch-empty">Sin archivos adjuntos</div>'; }
@@ -1919,7 +1997,7 @@ function buildDetailHTML(p,pClass,eClass,archHtml){
       '<div class="detail-section" style="border:1px solid rgba(82,190,128,0.3);border-radius:10px;padding:12px;background:rgba(82,190,128,0.05);">'+
         '<div class="detail-section-label" style="color:var(--verde-t);">✅ Material entregado</div>'+
         '<div style="font-size:12px;color:var(--txt2);margin-bottom:8px;">El administrador entregó el material terminado:</div>'+
-        '<a href="'+p.respuesta+'" target="_blank" style="display:flex;align-items:center;gap:8px;background:var(--bg3);border:1px solid rgba(82,190,128,0.4);border-radius:8px;padding:10px 12px;text-decoration:none;">'+
+        '<a href="'+esc(safeUrl(p.respuesta))+'" target="_blank" style="display:flex;align-items:center;gap:8px;background:var(--bg3);border:1px solid rgba(82,190,128,0.4);border-radius:8px;padding:10px 12px;text-decoration:none;">'+
           '<span style="font-size:18px;">📁</span>'+
           '<div style="flex:1;overflow:hidden;">'+
             '<div style="font-size:12px;font-weight:600;color:var(--verde-t);">Abrir material terminado</div>'+
@@ -2053,7 +2131,7 @@ function renderMisPedidos(){
             '<div style="font-size:11px;font-weight:700;color:var(--verde-t);">✅ Material listo para descargar</div>'+
             '<div style="font-size:10px;color:var(--txt3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+esc(p.respuesta)+'</div>'+
           '</div>'+
-          '<a href="'+p.respuesta+'" target="_blank" onclick="event.stopPropagation()" '+
+          '<a href="'+esc(safeUrl(p.respuesta))+'" target="_blank" onclick="event.stopPropagation()" '+
             'style="background:var(--verde-t);color:#fff;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;text-decoration:none;flex-shrink:0;">Abrir ↗</a>'+
         '</div>'
       : '';
@@ -2252,6 +2330,7 @@ function renderAdminUsuarios(usuarios){
         '<div style="font-size:12px;font-weight:600;color:var(--txt);">'+esc(u.nombre)+'</div>'+
         '<div style="font-size:10px;color:var(--txt3);font-family:var(--mono);">'+esc(u.email)+'</div>'+
         '<div style="font-size:9.5px;color:#B45309;margin-top:2px;">🗂 '+esc(proyTxt)+'</div>'+
+        ((u.rolSolicitado==='editor'&&u.rol==='solicitante')?'<div style="font-size:9.5px;color:#F59E0B;font-weight:700;margin-top:2px;">🔔 Pidió ser editor/a</div>':'')+
       '</div>'+
       '<div style="font-size:11px;color:var(--txt2);">'+esc(u.area)+'</div>'+
       '<div style="font-size:11px;font-weight:700;color:'+rolColor+';">'+u.rol+'</div>'+
@@ -2447,7 +2526,7 @@ function renderRealizados(){
           (p.inicio?'<span style="color:var(--txt3);">Inicio: '+fmtFechaCompleta(p.inicio)+'</span>':'')+
         '</div>'+
         (p.respuesta?
-          '<div style="margin-top:8px;"><a href="'+p.respuesta+'" target="_blank" onclick="event.stopPropagation()" style="display:inline-flex;align-items:center;gap:5px;background:rgba(30,132,73,0.12);border:1px solid rgba(30,132,73,0.35);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;color:var(--verde-t);text-decoration:none;">📁 Ver material entregado ↗</a></div>'
+          '<div style="margin-top:8px;"><a href="'+esc(safeUrl(p.respuesta))+'" target="_blank" onclick="event.stopPropagation()" style="display:inline-flex;align-items:center;gap:5px;background:rgba(30,132,73,0.12);border:1px solid rgba(30,132,73,0.35);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;color:var(--verde-t);text-decoration:none;">📁 Ver material entregado ↗</a></div>'
           :'')+
         (esAdminUser?
           '<div style="margin-top:8px;"><button onclick="borrarPedidoUI(\''+p.ticket+'\');setTimeout(renderRealizados,1500)" style="background:rgba(231,76,60,0.1);border:1px solid #E74C3C;color:#E74C3C;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:600;cursor:pointer;">🗑 Borrar definitivamente</button></div>'
